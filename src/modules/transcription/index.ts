@@ -24,14 +24,15 @@ export type TranscriptionOptions = Partial<WhisperConfig> & {
   outputDir?: string;
   modelsDirectory?: string;
   keepTemporaryFiles?: boolean;
+  appResourcesPath?: string;
 };
 
 export const WHISPER_MODELS: Array<{ value: WhisperModel; label: string; memoryMb: number; speed: string; precision: string; description: string }> = [
-  { value: 'tiny', label: 'Tiny', memoryMb: 280, speed: 'Muito rápida', precision: 'Baixa', description: 'Mais rápido, menor precisão. Ideal para rascunhos rápidos.' },
-  { value: 'base', label: 'Base', memoryMb: 500, speed: 'Rápida', precision: 'Boa', description: 'Velocidade e qualidade equilibradas para uso geral.' },
-  { value: 'small', label: 'Small', memoryMb: 1200, speed: 'Equilibrada', precision: 'Muito boa', description: 'Padrão recomendado. Boa precisão com desempenho adequado.' },
-  { value: 'medium', label: 'Medium', memoryMb: 2500, speed: 'Mais lenta', precision: 'Alta', description: 'Alta precisão, processamento mais lento.' },
-  { value: 'large', label: 'Large', memoryMb: 5000, speed: 'Lenta', precision: 'Máxima', description: 'Melhor qualidade. Requer memória significativa.' },
+  { value: 'tiny', label: 'Tiny', memoryMb: 280, speed: 'Muito rápida', precision: 'Básica', description: 'Modelo mais leve. Bom para testar gravações e criar rascunhos; pode perder palavras e detalhes.' },
+  { value: 'base', label: 'Base', memoryMb: 500, speed: 'Rápida', precision: 'Intermediária', description: 'Equilíbrio para áudios curtos e uso cotidiano, com mais contexto que o Tiny.' },
+  { value: 'small', label: 'Small', memoryMb: 1200, speed: 'Equilibrada', precision: 'Alta', description: 'Recomendado para começar: boa qualidade em português sem exigir tanto quanto os modelos maiores.' },
+  { value: 'medium', label: 'Medium', memoryMb: 2500, speed: 'Mais lenta', precision: 'Muito alta', description: 'Mais adequado a gravações longas ou vocabulário difícil; exige mais memória e demora mais.' },
+  { value: 'large', label: 'Large', memoryMb: 5000, speed: 'Lenta', precision: 'Mais alta', description: 'Maior capacidade para situações desafiadoras. Consome mais memória e pode ser bem mais lento.' },
 ];
 
 export function getWhisperRequirements(model: WhisperModel): { memoryMb: number; note: string } {
@@ -52,7 +53,7 @@ export function createWhisperConfig(overrides: Partial<WhisperConfig> = {}): Whi
   };
 }
 
-export function findExecutableOnPath(candidates: string[]): string | null {
+export function findExecutableOnPath(candidates: string[], appResourcesPath?: string): string | null {
   const list = Array.from(new Set(candidates.filter(Boolean))).map((item) => item.trim());
   if (!list.length) return null;
 
@@ -64,26 +65,35 @@ export function findExecutableOnPath(candidates: string[]): string | null {
     return extensions.map((extension) => extension && !path.extname(candidate) ? `${candidate}${extension}` : candidate);
   });
 
+  // Check absolute paths first
   for (const candidate of candidateNames) {
     if (path.isAbsolute(candidate) && fs.existsSync(candidate)) return candidate;
   }
 
-  const searchDirectories = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const searchDirectories = new Set<string>();
   const isWhisperExecutable = list.some((candidate) => /^(whisper|whisper-cli|main)(\.exe)?$/i.test(candidate));
-  if (isWhisperExecutable) {
-    const projectRoots = [
-      process.cwd(),
-      path.resolve(__dirname, '../..'),
-      path.resolve(__dirname, '../../..'),
-    ];
-    for (const root of projectRoots) {
-      for (const buildDirectory of ['Release', 'Debug', '']) {
-        searchDirectories.push(path.join(root, 'tools', 'whisper.cpp', 'build', 'bin', buildDirectory));
+  const addWhisperDirectories = (baseDir: string) => {
+    for (const buildDirectory of ['Release', 'Debug', '']) {
+      const whisperPath = path.join(baseDir, 'tools', 'whisper.cpp', 'build', 'bin', buildDirectory);
+      if (fs.existsSync(whisperPath)) {
+        searchDirectories.add(whisperPath);
       }
     }
+  };
+  if (isWhisperExecutable && appResourcesPath) {
+    addWhisperDirectories(appResourcesPath);
   }
 
-  for (const directory of new Set(searchDirectories)) {
+  for (const directory of (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
+    searchDirectories.add(directory);
+  }
+
+  if (isWhisperExecutable) {
+    addWhisperDirectories(path.resolve(__dirname, '../../..'));
+  }
+
+  // Search in PATH directories
+  for (const directory of searchDirectories) {
     for (const candidate of candidateNames) {
       if (path.isAbsolute(candidate)) continue;
       const resolved = path.resolve(directory, candidate);
@@ -121,10 +131,10 @@ function resolveModelFile(whisperExecutable: string, model: WhisperModel, custom
   return null;
 }
 
-export function getWhisperModelStatus(model: string, customModelsDirectory?: string): { installed: boolean; modelPath?: string; selectedExecutable?: string } {
+export function getWhisperModelStatus(model: string, customModelsDirectory?: string, appResourcesPath?: string): { installed: boolean; modelPath?: string; selectedExecutable?: string } {
   const modelOption = WHISPER_MODELS.find((entry) => entry.value === model);
   if (!modelOption) return { installed: false };
-  const executable = findExecutableOnPath(['whisper-cli', 'whisper-cli.exe', 'main', 'main.exe']);
+  const executable = findExecutableOnPath(['whisper-cli', 'whisper-cli.exe', 'main', 'main.exe'], appResourcesPath);
   const modelPath = executable ? resolveModelFile(executable, modelOption.value, customModelsDirectory) : null;
   return {
     installed: Boolean(modelPath),
@@ -191,15 +201,26 @@ export async function transcribeAudio(
     throw new Error(`Arquivo não encontrado: ${normalizedPath}`);
   }
 
-  const ffmpegPath = findExecutableOnPath(['ffmpeg', 'ffmpeg.exe']);
-  const whisperExecutable = findExecutableOnPath(['whisper-cli', 'whisper-cli.exe', 'whisper', 'whisper.exe', 'main', 'main.exe']);
+  const ffmpegPath = findExecutableOnPath(['ffmpeg', 'ffmpeg.exe'], options.appResourcesPath);
+  const whisperExecutable = findExecutableOnPath(['whisper-cli', 'whisper-cli.exe', 'whisper', 'whisper.exe', 'main', 'main.exe'], options.appResourcesPath);
 
   if (!ffmpegPath) {
-    throw new Error('FFmpeg não está instalado ou não foi encontrado no PATH. Instale o FFmpeg para converter o áudio antes da transcrição.');
+    throw new Error('FFmpeg não está instalado ou não foi encontrado no PATH. Instale o FFmpeg (ex: via winget install Gyan.FFmpeg) e adicione a pasta bin ao PATH do usuário.');
   }
 
   if (!whisperExecutable) {
-    throw new Error('Whisper não está instalado. Baixe o binário do Whisper.cpp ou do Whisper e configure no PATH para concluir a transcrição.');
+    const projectRoot = path.resolve(__dirname, '../../..');
+    const whisperCandidates = [
+      path.join(projectRoot, 'tools', 'whisper.cpp', 'build', 'bin', 'Release', 'whisper-cli.exe'),
+      path.join(projectRoot, 'tools', 'whisper.cpp', 'build', 'bin', 'Release', 'main.exe'),
+      path.join(projectRoot, 'tools', 'whisper.cpp', 'build', 'bin', 'whisper-cli.exe'),
+      path.join(projectRoot, 'tools', 'whisper.cpp', 'build', 'bin', 'main.exe'),
+    ];
+    const availableWhisper = whisperCandidates.find((c) => fs.existsSync(c));
+    if (availableWhisper) {
+      throw new Error(`Whisper.cpp encontrado em "${availableWhisper}", mas não está no PATH. Adicione a pasta ao PATH do usuário ou execute .\\scripts\\setup-transcription-env.ps1 para configurar.`);
+    }
+    throw new Error('Whisper não está instalado. Execute .\\scripts\\setup-transcription-env.ps1 para compilar e instalar o whisper.cpp automaticamente.');
   }
 
   const sourceDir = path.dirname(normalizedPath);

@@ -32,6 +32,8 @@ const api = {
   files: {
     getAll: (): Promise<AudioFile[]> => ipcRenderer.invoke('files:getAll'),
     add: (file: SelectedAudioFile): Promise<AudioFile> => ipcRenderer.invoke('files:add', file),
+    rename: (filePath: string, newName: string): Promise<AudioFile | undefined> =>
+      ipcRenderer.invoke('files:rename', filePath, newName),
     remove: (filePath: string): Promise<boolean> => ipcRenderer.invoke('files:remove', filePath),
     clearCompleted: (): Promise<number> => ipcRenderer.invoke('files:clear-completed'),
     clearPending: (): Promise<number> => ipcRenderer.invoke('files:clear-pending'),

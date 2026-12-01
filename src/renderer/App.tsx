@@ -1,9 +1,10 @@
 import { DragEvent, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { AUDIO_EXTENSIONS, formatAudioDuration } from '../modules/audio';
+import { SUPPORTED_MEDIA_EXTENSIONS, formatAudioDuration } from '../modules/audio';
 import type { AudioFile, AudioFileStatus } from '../modules/files';
 import type { AppLog } from '../modules/database/store';
 import type { AppSettings } from '../modules/settings';
 import type { WhisperModel } from '../modules/transcription';
+import { buildDeveloperPrompt, type DeveloperPromptMode } from '../modules/developer-prompt';
 import type { ModelStatus } from '../preload';
 
 type NavKey = 'home' | 'new' | 'queue' | 'history' | 'models' | 'settings' | 'logs';
@@ -92,6 +93,8 @@ export default function App() {
   const [logQuery, setLogQuery] = useState('');
   const [logFilter, setLogFilter] = useState<'all' | AppLog['level']>('all');
   const [selectedTranscript, setSelectedTranscript] = useState<AudioItem | null>(null);
+  const [developerPrompt, setDeveloperPrompt] = useState('');
+  const [developerPromptMode, setDeveloperPromptMode] = useState<DeveloperPromptMode | null>(null);
   const [engineReady, setEngineReady] = useState(false);
 
   const refreshFiles = async () => setFiles((await window.lucao.files.getAll()).map(asAudioItem));
@@ -168,13 +171,13 @@ export default function App() {
       let added = 0;
       for (const file of selected) {
         const extension = file.name.includes('.') ? file.name.slice(file.name.lastIndexOf('.')).toLowerCase() : '';
-        if (!AUDIO_EXTENSIONS.includes(extension)) continue;
+        if (!SUPPORTED_MEDIA_EXTENSIONS.includes(extension)) continue;
         await window.lucao.files.add(file);
         added += 1;
       }
       await refreshFiles();
       setSelectedPaths((current) => Array.from(new Set([...current, ...selected.map((file) => file.path)])));
-      setStatusMessage(added ? `${added} arquivo(s) adicionado(s) à fila.` : selected.length ? 'Os arquivos selecionados não têm formato de áudio suportado.' : '');
+      setStatusMessage(added ? `${added} arquivo(s) adicionado(s) à fila.` : selected.length ? 'Os arquivos selecionados não têm formato de áudio ou vídeo suportado.' : '');
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : 'Não foi possível importar os arquivos.');
     } finally {
@@ -353,11 +356,23 @@ export default function App() {
     }
   };
 
+  const handleOpenTranscript = (file: AudioItem) => {
+    setDeveloperPrompt('');
+    setDeveloperPromptMode(null);
+    setSelectedTranscript(file);
+  };
+
+  const handleCloseTranscript = () => {
+    setSelectedTranscript(null);
+    setDeveloperPrompt('');
+    setDeveloperPromptMode(null);
+  };
+
   const handleDeleteHistory = async (file: AudioItem) => {
     if (!window.confirm(`Excluir permanentemente o registro de "${file.name}" do histórico?`)) return;
     try {
       await window.lucao.transcriptions.deleteHistory(file.path);
-      setSelectedTranscript(null);
+      handleCloseTranscript();
       await Promise.all([refreshHistory(), refreshFiles()]);
       setStatusMessage('Registro excluído do histórico.');
     } catch (error) {
@@ -390,6 +405,40 @@ export default function App() {
       setStatusMessage('Texto copiado para a área de transferência.');
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : 'Não foi possível copiar o texto.');
+    }
+  };
+
+  const handleGenerateDeveloperPrompt = (mode: DeveloperPromptMode, file: AudioItem) => {
+    setDeveloperPromptMode(mode);
+    setDeveloperPrompt(buildDeveloperPrompt(mode, file.transcript ?? '', file.name));
+  };
+
+  const handleCopyDeveloperPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(developerPrompt);
+      setStatusMessage('Prompt copiado para a área de transferência.');
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'Não foi possível copiar o prompt.');
+    }
+  };
+
+  const handleRenameFile = async (file: AudioItem) => {
+    if (file.status === 'processing' || isProcessing) {
+      setStatusMessage('Aguarde a transcrição terminar antes de renomear o arquivo.');
+      return;
+    }
+    const newName = window.prompt('Novo nome do arquivo (a extensão original será mantida):', file.name);
+    if (newName === null || newName.trim() === file.name) return;
+    try {
+      const renamed = await window.lucao.files.rename(file.path, newName);
+      if (!renamed) throw new Error('Não foi possível atualizar o registro do arquivo.');
+      const updated = asAudioItem(renamed);
+      setSelectedPaths((current) => current.map((selected) => selected === file.path ? updated.path : selected));
+      setSelectedTranscript((current) => current?.path === file.path ? updated : current);
+      await Promise.all([refreshFiles(), refreshHistory()]);
+      setStatusMessage(`Arquivo renomeado para ${updated.name}.`);
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'Não foi possível renomear o arquivo.');
     }
   };
 
@@ -458,7 +507,7 @@ export default function App() {
   const renderFileRow = (file: AudioItem, actions: ReactNode) => (
     <li key={file.path} className="file-row">
       <div className="file-meta">
-        <strong>{file.name}</strong>
+        <button type="button" className="file-name" onClick={() => void handleRenameFile(file)} disabled={file.status === 'processing' || isProcessing} title="Clique para renomear o arquivo">{file.name}</button>
         <small>{file.type.replace('.', '').toUpperCase()} · {formatBytes(file.size)} · {file.duration} · {file.model}</small>
         {file.status === 'processing' && (
           <div className="progress-track" aria-label={`Progresso ${file.progressPercent ?? 0}%`}>
@@ -483,7 +532,7 @@ export default function App() {
       </section>
       <section className="panel">
         <div className="panel-header"><div><h2>Transcrições recentes</h2><p className="muted">Histórico armazenado neste computador</p></div><button type="button" onClick={() => setActiveNav('history')}>Abrir histórico</button></div>
-        {history.length ? <ul className="file-list">{history.slice(0, 5).map((file) => renderFileRow(file, <button type="button" onClick={() => setSelectedTranscript(file)}>Abrir</button>))}</ul> : <div className="empty-state">Ainda não há transcrições concluídas.</div>}
+        {history.length ? <ul className="file-list">{history.slice(0, 5).map((file) => renderFileRow(file, <>{file.transcript && <button type="button" onClick={() => void handleCopyTranscript(file)}>Copiar texto</button>}<button type="button" onClick={() => handleOpenTranscript(file)} disabled={!file.transcript}>Abrir</button></>))}</ul> : <div className="empty-state">Ainda não há transcrições concluídas.</div>}
         <div className="engine-status"><span className={`engine-dot ${engineReady ? 'online' : 'offline'}`} />{engineReady ? 'Motor local disponível' : 'Motor ou modelo não disponível'}{diagnostics?.model.modelPath && <small>{diagnostics.model.modelPath}</small>}</div>
       </section>
     </div>
@@ -492,12 +541,12 @@ export default function App() {
   const renderNew = () => (
     <div className="page-content">
       <div className={`panel hero-panel ${isDragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={(event: DragEvent<HTMLDivElement>) => { event.preventDefault(); setIsDragging(false); void handleSelectFiles(event.dataTransfer.files); }}>
-        <div><h2>Adicionar áudio</h2><p>Selecione ou solte arquivos WAV, MP3, M4A, AAC, FLAC, OGG, OPUS ou WEBM. O processamento permanece local.</p></div>
+        <div><h2>Adicionar áudio ou vídeo</h2><p>Selecione ou solte arquivos de áudio ou vídeos MP4, M4V, MOV, MKV, AVI, WMV, MPEG, MPG ou 3GP. O áudio é extraído localmente com FFmpeg para transcrição.</p></div>
         <button type="button" className="primary" onClick={() => void handleSelectFiles()} disabled={isBusy}>{isBusy ? 'Importando...' : 'Selecionar arquivos'}</button>
       </div>
       <section className="panel queue-panel">
         <div className="panel-header"><div><h2>Arquivos para transcrever</h2><p className="muted">{files.length} arquivo(s) na fila</p></div><div className="panel-actions"><label className="inline-select">Modelo<select value={selectedModel} onChange={(event) => void handleSelectModel(event.target.value as WhisperModel)} disabled={isProcessing || isBusy}>{models.map((model) => <option key={model.value} value={model.value} disabled={!model.installed}>{model.label}{model.installed ? '' : ' — não instalado'}</option>)}</select></label><label className="inline-select">Idioma<select value={selectedLanguage} onChange={(event) => setSelectedLanguage(event.target.value)} disabled={isProcessing || isBusy}><option value="pt-BR">Português (Brasil)</option><option value="en">Inglês</option><option value="auto">Detecção automática</option></select></label><button type="button" onClick={() => setSelectedPaths(files.map((file) => file.path))} disabled={!files.length || isProcessing || isBusy}>Selecionar todos</button><button type="button" onClick={() => void handleClearPending()} disabled={isProcessing || isBusy}>Limpar pendentes</button><button type="button" className="primary small" onClick={() => void handleTranscribeFiles()} disabled={isProcessing || isBusy || !selectedPaths.length}>{isProcessing ? 'Transcrevendo...' : 'Iniciar selecionados'}</button></div></div>
-        {files.length ? <ul className="file-list">{files.map((file) => renderFileRow(file, <><input type="checkbox" aria-label={`Selecionar ${file.name}`} checked={selectedPaths.includes(file.path)} disabled={isProcessing || isBusy} onChange={(event) => setSelectedPaths((current) => event.target.checked ? [...current, file.path] : current.filter((path) => path !== file.path))} /><button type="button" className="danger-quiet" onClick={() => void handleRemoveFile(file.path)} disabled={file.status === 'processing' || isProcessing || isBusy}>Remover</button></>))}</ul> : <div className="empty-state">Nenhum arquivo adicionado. Use o seletor ou arraste arquivos para esta área.</div>}
+        {files.length ? <ul className="file-list">{files.map((file) => renderFileRow(file, <>{file.transcript && <button type="button" onClick={() => handleOpenTranscript(file)}>Abrir resultado</button>}<input type="checkbox" aria-label={`Selecionar ${file.name}`} checked={selectedPaths.includes(file.path)} disabled={isProcessing || isBusy} onChange={(event) => setSelectedPaths((current) => event.target.checked ? [...current, file.path] : current.filter((path) => path !== file.path))} /><button type="button" className="danger-quiet" onClick={() => void handleRemoveFile(file.path)} disabled={file.status === 'processing' || isProcessing || isBusy}>Remover</button></>))}</ul> : <div className="empty-state">Nenhum arquivo adicionado. Use o seletor ou arraste arquivos para esta área.</div>}
       </section>
     </div>
   );
@@ -510,12 +559,12 @@ export default function App() {
 
   const renderHistory = () => (
     <section className="panel queue-panel"><div className="panel-header"><div><h2>Histórico</h2><p className="muted">{history.length} registro(s) persistidos · exportação SRT/VTT indisponível sem timestamps segmentados</p></div><div className="panel-actions"><input aria-label="Buscar histórico" placeholder="Buscar nome ou texto" value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} /><select aria-label="Filtrar por estado" value={historyFilter} onChange={(event) => setHistoryFilter(event.target.value as HistoryFilter)}><option value="all">Todos os estados</option><option value="done">Concluídas</option><option value="error">Com erro</option><option value="cancelled">Canceladas</option></select><select aria-label="Filtrar período" value={historyPeriod} onChange={(event) => setHistoryPeriod(event.target.value as HistoryPeriod)}><option value="all">Qualquer data</option><option value="7">Últimos 7 dias</option><option value="30">Últimos 30 dias</option></select></div></div>
-    {filteredHistory.length ? <ul className="file-list">{filteredHistory.map((file) => renderFileRow(file, <><button type="button" onClick={() => setSelectedTranscript(file)} disabled={!file.transcript}>Abrir</button>{file.transcript && <><button type="button" onClick={() => void handleCopyTranscript(file)}>Copiar</button><button type="button" onClick={() => void handleExportTranscript(file)}>Exportar TXT</button></>}{file.resultPath && <button type="button" onClick={() => void window.lucao.app.openPath(file.resultPath!).catch((error: unknown) => setStatusMessage(error instanceof Error ? error.message : 'Não foi possível abrir o resultado.'))}>Abrir TXT</button>}<button type="button" onClick={() => void handleReprocessHistoryFile(file)} disabled={isBusy || isProcessing}>{file.status === 'error' ? 'Tentar novamente' : 'Reprocessar'}</button><button type="button" className="danger-quiet" onClick={() => void handleDeleteHistory(file)}>Excluir</button></>))}</ul> : <div className="empty-state">Nenhum registro corresponde ao filtro atual.</div>}</section>
+    {filteredHistory.length ? <ul className="file-list">{filteredHistory.map((file) => renderFileRow(file, <><button type="button" onClick={() => handleOpenTranscript(file)} disabled={!file.transcript}>Abrir</button>{file.transcript && <><button type="button" onClick={() => void handleCopyTranscript(file)}>Copiar</button><button type="button" onClick={() => void handleExportTranscript(file)}>Exportar TXT</button></>}{file.resultPath && <button type="button" onClick={() => void window.lucao.app.openPath(file.resultPath!).catch((error: unknown) => setStatusMessage(error instanceof Error ? error.message : 'Não foi possível abrir o resultado.'))}>Abrir TXT</button>}<button type="button" onClick={() => void handleReprocessHistoryFile(file)} disabled={isBusy || isProcessing}>{file.status === 'error' ? 'Tentar novamente' : 'Reprocessar'}</button><button type="button" className="danger-quiet" onClick={() => void handleDeleteHistory(file)}>Excluir</button></>))}</ul> : <div className="empty-state">Nenhum registro corresponde ao filtro atual.</div>}</section>
   );
 
   const renderModels = () => (
     <div className="page-content"><section className="panel"><div className="panel-header"><div><h2>Modelos Whisper locais</h2><p className="muted">A disponibilidade é verificada nos arquivos do computador.</p></div><button type="button" onClick={() => void refreshModels().then(refreshDiagnostics)}>Verificar novamente</button></div>
-      <div className="model-grid">{models.map((model) => <article className={`model-card ${model.selected ? 'selected' : ''}`} key={model.value}><div className="model-heading"><h3>{model.label}</h3><StatusBadge status={model.installed ? 'done' : 'waiting'} /></div><p>{model.description ?? `${model.speed} · ${model.precision}`}</p><small>Memória estimada: {model.memoryMb} MB</small><small>Arquivo: {model.modelPath ?? 'Não encontrado'}</small><button type="button" className={model.selected ? 'primary small' : 'small'} onClick={() => void handleSelectModel(model.value)} disabled={!model.installed || model.selected}>{model.selected ? 'Selecionado' : model.installed ? 'Selecionar modelo' : 'Não instalado'}</button></article>)}</div>
+      <div className="model-grid">{models.map((model) => <article className={`model-card ${model.selected ? 'selected' : ''}`} key={model.value}><div className="model-heading"><h3>{model.label}</h3><StatusBadge status={model.installed ? 'done' : 'waiting'} /></div><p>{model.description ?? `${model.speed} · ${model.precision}`}</p><small>Velocidade: {model.speed} · Precisão: {model.precision}</small><small>RAM estimada: cerca de {model.memoryMb} MB</small><small>Arquivo do modelo: {model.modelPath ?? 'Não encontrado'}</small><button type="button" className={model.selected ? 'primary small' : 'small'} onClick={() => void handleSelectModel(model.value)} disabled={!model.installed || model.selected}>{model.selected ? 'Selecionado' : model.installed ? 'Selecionar modelo' : 'Não instalado'}</button></article>)}</div>
       <p className="muted">O app não baixa modelos pela interface. Use o instalador local documentado para instalar whisper.cpp e o modelo small; modelos que não estiverem no disco não são marcados como disponíveis.</p>
     </section></div>
   );
@@ -536,7 +585,7 @@ export default function App() {
         {(['inputFolder', 'outputFolder', 'modelsFolder'] as const).map((key) => <div className="directory-row" key={key}><label>{key === 'inputFolder' ? 'Pasta de entrada' : key === 'outputFolder' ? 'Pasta de exportação' : 'Pasta de modelos'}<input readOnly value={settingsDraft[key] || 'Padrão do sistema'} /></label><button type="button" onClick={() => void handleChooseDirectory(key)}>Escolher pasta</button>{settingsDraft[key] && <button type="button" onClick={() => void window.lucao.app.openPath(settingsDraft[key]).catch((error: unknown) => setStatusMessage(error instanceof Error ? error.message : 'Não foi possível abrir a pasta.'))}>Abrir</button>}</div>)}
         <p className="muted">Concorrência: 1 tarefa por vez. Pausa e concorrência paralela não são suportadas pelo motor nesta versão.</p>
       </section>
-      <section className="panel settings-section"><div><h2>Interface e desempenho</h2><p className="muted">Tema roxo/neon fixo; não há telemetria de recursos ou aceleração GPU disponível nesta versão.</p></div></section>
+      <section className="panel settings-section"><div><h2>Interface e desempenho</h2><p className="muted">Tema terminal escuro com detalhes ciano; não há telemetria de recursos ou aceleração GPU disponível nesta versão.</p></div></section>
       <div className="panel-actions"><button type="button" onClick={() => void handleResetSettings()}>Restaurar padrões</button><button type="button" className="primary" onClick={() => void handleSaveSettings()} disabled={isBusy}>{isBusy ? 'Salvando...' : 'Salvar configurações'}</button></div>
     </div>
   );
@@ -561,17 +610,17 @@ export default function App() {
   return (
     <div className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
       <aside className="sidebar">
-        <div className="brand"><div className="brand-mark">▣</div><div className="brand-copy"><strong>NEXUS</strong><span>Transcriber</span></div></div>
+        <div className="brand"><div className="brand-copy"><strong>NEXA</strong><span>Transcrição local</span></div></div>
         <button type="button" className="sidebar-toggle" title={sidebarCollapsed ? 'Expandir menu' : 'Recolher menu'} aria-label={sidebarCollapsed ? 'Expandir menu' : 'Recolher menu'} onClick={() => setSidebarCollapsed((current) => { localStorage.setItem('nexus-sidebar-collapsed', String(!current)); return !current; })}>{sidebarCollapsed ? '»' : '«'}</button>
         <nav className="nav">{navGroups.map((group) => <div className="nav-group" key={group.title}><span className="nav-group-title">{group.title}</span>{group.items.map((item) => <button key={item.key} type="button" title={sidebarCollapsed ? item.label : undefined} aria-label={item.label} className={`nav-item ${activeNav === item.key ? 'active' : ''}`} onClick={() => { setActiveNav(item.key); setStatusMessage(''); }}><span className="nav-icon">{item.icon}</span><span className="nav-label">{item.label}</span></button>)}</div>)}</nav>
         <div className="sidebar-status"><span className={`engine-dot ${engineReady ? 'online' : 'offline'}`} /><div className="sidebar-status-copy"><span>Motor {engineReady ? 'pronto' : 'indisponível'}</span><strong>v{version}</strong></div></div>
       </aside>
       <main className="workspace">
-        <header className="topbar"><div><p className="eyebrow">NEXUS / {activeNav}</p><h1>{title}</h1></div>{activeNav !== 'new' && <button type="button" className="primary" onClick={() => setActiveNav('new')}>＋ Nova transcrição</button>}</header>
+        <header className="topbar"><div><p className="eyebrow">NEXA / {activeNav}</p><h1>{title}</h1></div>{activeNav !== 'new' && <button type="button" className="primary" onClick={() => setActiveNav('new')}>＋ Nova transcrição</button>}</header>
         {statusMessage && <div className="status-banner" role="status">{statusMessage}<button type="button" aria-label="Fechar mensagem" onClick={() => setStatusMessage('')}>×</button></div>}
         <div className="page-enter" key={activeNav}>{pageContent[activeNav]}</div>
       </main>
-      {selectedTranscript && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedTranscript(null); }}><section className="panel transcript-modal" role="dialog" aria-modal="true" aria-labelledby="transcript-title"><div className="panel-header"><div><p className="eyebrow">TRANSCRIÇÃO</p><h2 id="transcript-title">{selectedTranscript.name}</h2></div><button type="button" aria-label="Fechar transcrição" onClick={() => setSelectedTranscript(null)}>×</button></div><p className="muted">{formatDate(selectedTranscript.updatedAt)} · {selectedTranscript.model}</p><div className="transcript-body">{selectedTranscript.transcript}</div><div className="panel-actions"><button type="button" className="primary" onClick={() => void handleCopyTranscript(selectedTranscript)}>Copiar texto</button><button type="button" onClick={() => void handleExportTranscript(selectedTranscript)}>Exportar TXT</button></div></section></div>}
+      {selectedTranscript && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) handleCloseTranscript(); }}><section className="panel transcript-modal" role="dialog" aria-modal="true" aria-labelledby="transcript-title"><div className="panel-header"><div><p className="eyebrow">TRANSCRIÇÃO</p><h2 id="transcript-title">{selectedTranscript.name}</h2></div><button type="button" aria-label="Fechar transcrição" onClick={handleCloseTranscript}>×</button></div><p className="muted">{formatDate(selectedTranscript.updatedAt)} · {formatBytes(selectedTranscript.size)} · {selectedTranscript.duration} · Modelo {selectedTranscript.model}</p><div className="transcript-body">{selectedTranscript.transcript}</div><p className="muted transcript-count">{selectedTranscript.transcript.trim().split(/\s+/).filter(Boolean).length} palavras · {selectedTranscript.transcript.length} caracteres</p><div className="panel-actions"><button type="button" className="primary" onClick={() => void handleCopyTranscript(selectedTranscript)}>Copiar transcrição</button><button type="button" onClick={() => void handleExportTranscript(selectedTranscript)}>Exportar TXT</button></div><section className="developer-prompt-panel" aria-label="Opção avançada para programadores"><div><h3>Opção avançada para programadores</h3><p className="muted">Gere um prompt com sua mentalidade de trabalho. O texto fica no aplicativo e só é copiado quando você solicitar.</p></div><div className="panel-actions"><button type="button" aria-pressed={developerPromptMode === 'implementation'} onClick={() => handleGenerateDeveloperPrompt('implementation', selectedTranscript)}>Gerar prompt de implementação</button><button type="button" aria-pressed={developerPromptMode === 'security'} onClick={() => handleGenerateDeveloperPrompt('security', selectedTranscript)}>Gerar prompt de segurança</button></div>{developerPrompt && <><label className="developer-prompt-label" htmlFor="developer-prompt">Prompt editável</label><textarea id="developer-prompt" className="developer-prompt-textarea" value={developerPrompt} onChange={(event) => setDeveloperPrompt(event.target.value)} /><div className="panel-actions"><button type="button" className="primary" onClick={() => void handleCopyDeveloperPrompt()}>Copiar prompt</button></div></>}</section></section></div>}
     </div>
   );
 }

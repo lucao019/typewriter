@@ -5,7 +5,7 @@ import path from 'node:path';
 import { normalizeSettings, DEFAULT_SETTINGS } from '../modules/settings';
 import { checkTooling } from '../modules/diagnostics';
 import { createWhisperConfig, WHISPER_MODELS } from '../modules/transcription';
-import { isSupportedAudioFile, formatAudioDuration } from '../modules/audio';
+import { isSupportedAudioFile, isSupportedMediaFile, formatAudioDuration } from '../modules/audio';
 import { TaskQueue } from '../modules/queue';
 import { createTranscriptionRecord } from '../modules/database';
 import { AppStore } from '../modules/database/store';
@@ -55,9 +55,34 @@ describe('LUCAO baseline', () => {
     }
   });
 
+  it('prefers the packaged Whisper executable over PATH entries', () => {
+    const previousPath = process.env.PATH;
+    const testDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'lucao-whisper-resources-'));
+    const resourceBin = path.join(testDirectory, 'resources', 'tools', 'whisper.cpp', 'build', 'bin', 'Release');
+    const pathBin = path.join(testDirectory, 'path-bin');
+    const executableName = process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli';
+    const resourceExecutable = path.join(resourceBin, executableName);
+
+    try {
+      fs.mkdirSync(resourceBin, { recursive: true });
+      fs.mkdirSync(pathBin, { recursive: true });
+      fs.writeFileSync(resourceExecutable, '');
+      fs.writeFileSync(path.join(pathBin, executableName), '');
+      process.env.PATH = pathBin;
+
+      expect(findExecutableOnPath(['whisper-cli'], path.join(testDirectory, 'resources'))).toBe(resourceExecutable);
+    } finally {
+      process.env.PATH = previousPath;
+      fs.rmSync(testDirectory, { recursive: true, force: true });
+    }
+  });
+
   it('accepts supported audio files and formats only measured durations', () => {
     expect(isSupportedAudioFile('audio.mp3')).toBe(true);
     expect(isSupportedAudioFile('audio.txt')).toBe(false);
+    expect(isSupportedMediaFile('Desktop 2026.10.27 - 16.57.00.02.mp4')).toBe(true);
+    expect(isSupportedMediaFile('video.MKV')).toBe(true);
+    expect(isSupportedMediaFile('documento.txt')).toBe(false);
     expect(formatAudioDuration(402)).toBe('6:42');
     expect(formatAudioDuration(undefined)).toBe('Duração indisponível');
   });
@@ -96,6 +121,9 @@ describe('LUCAO baseline', () => {
         transcript: 'Olá mundo',
         resultPath: path.join(directory, 'sample-transcricao.txt'),
       })).toBe(true);
+      const renamedPath = path.join(directory, 'gravacao (2).wav');
+      expect(store.renameFile(audio.path, renamedPath, 'gravacao (2).wav')).toBe(true);
+      expect(store.getFile(renamedPath)?.name).toBe('gravacao (2).wav');
       store.addFile({ ...audio, path: path.join(directory, 'pending.wav'), name: 'pending.wav' }, audio.size);
       expect(store.clearPendingFiles()).toBe(1);
       expect(store.saveSettings({ defaultLanguage: 'pt-BR', defaultModel: 'base' }).defaultModel).toBe('base');
@@ -104,6 +132,8 @@ describe('LUCAO baseline', () => {
 
       store = new AppStore(databasePath);
       expect(store.listFiles()[0].transcript).toBe('Olá mundo');
+      expect(store.listFiles()[0].path).toBe(renamedPath);
+      expect(store.listFiles()[0].name).toBe('gravacao (2).wav');
       expect(store.listFiles()[0].resultPath).toBe(path.join(directory, 'sample-transcricao.txt'));
       expect(store.listHistory()[0].status).toBe('done');
       expect(store.getSettings().defaultModel).toBe('base');

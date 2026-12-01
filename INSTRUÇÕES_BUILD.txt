@@ -1,0 +1,104 @@
+╔════════════════════════════════════════════════════════════════════════════╗
+║           NEXA TRANSCRIÇÃO - CORREÇÃO DO WHISPER IMPLEMENTADA             ║
+╚════════════════════════════════════════════════════════════════════════════╝
+
+PROBLEMA IDENTIFICADO:
+─────────────────────
+O Whisper.cpp estava compilado e disponível em:
+  H:\PROJETOS\TRANSCRIÇÃO DE AUDIOS\tools\whisper.cpp\build\bin\Release\whisper-cli.exe
+
+Porém, quando o app Electron era iniciado via atalho da Área de Trabalho,
+o PATH não incluía este diretório, causando o erro:
+  "Whisper não está instalado. Baixe o binário do Whisper.cpp..."
+
+
+SOLUÇÃO IMPLEMENTADA:
+─────────────────────
+✓ Adicionada função setupWhisperPath() em src/main/index.ts
+  - Injeta automaticamente o caminho do Whisper no process.env.PATH
+  - Executada quando a aplicação inicia (app.whenReady)
+
+✓ Atualizado script de verificação (scripts\verify-transcription-env.ps1)
+  - Agora aceita corretamente o exit code 1 do whisper-cli.exe
+
+
+PRÓXIMAS ETAPAS:
+─────────────────
+
+1. FAZER O BUILD (execute um dos comandos abaixo):
+
+   Opção A - Via arquivo batch:
+   ────────────────────────────
+   - Abra CMD ou PowerShell em H:\PROJETOS\TRANSCRIÇÃO DE AUDIOS
+   - Execute: build-windows.cmd
+   
+   Opção B - Manualmente:
+   ──────────────────────
+   - Abra CMD ou PowerShell em H:\PROJETOS\TRANSCRIÇÃO DE AUDIOS
+   - Execute:
+     npm run build
+     npm run package
+
+
+2. AGUARDAR A CONCLUSÃO
+   
+   O build e packaging levarão alguns minutos. Você verá:
+   - Compilação do código TypeScript
+   - Criação do bundle React
+   - Geração do instalador
+
+   Instalador final será gerado em:
+   H:\PROJETOS\TRANSCRIÇÃO DE AUDIOS\release\Nexa Transcrição Setup 0.1.0.exe
+
+
+3. INSTALAR O NOVO APP
+   
+   - Execute o instalador
+   - Escolha a pasta de instalação (padrão: C:\Users\[seu-user]\AppData\Local\Programs\Nexa Transcrição)
+   - Conclua a instalação
+
+
+4. USAR O APP
+   
+   - Um atalho será criado automaticamente na Área de Trabalho
+   - Clique em "Nexa Transcrição" para abrir
+   - Selecione o vídeo:
+     C:\Users\tuuuu\Videos\NVIDIA\Desktop\Desktop 2026.10.27 - 16.57.00.02.mp4
+   - Configure o modelo e clique em "Iniciar selecionados"
+   - A transcrição deve funcionar agora!
+
+
+VALIDAÇÃO:
+──────────
+Se tudo funcionar:
+✓ O app localiza whisper-cli.exe automaticamente
+✓ O modelo ggml-small.bin é encontrado
+✓ A transcrição do vídeo é iniciada sem erros
+
+
+ARQUIVOS MODIFICADOS:
+─────────────────────
+- src/main/index.ts
+  * Adicionado import de fs síncrono (fsSyncLib)
+  * Adicionada função setupWhisperPath()
+  * Função chamada em app.whenReady()
+
+- scripts/verify-transcription-env.ps1
+  * Atualizado para aceitar exit code 1 do whisper-cli --help
+
+
+SUPORTE:
+────────
+Se o build falhar:
+1. Verifique se npm está instalado: npm --version
+2. Verifique dependências: npm install
+3. Verifique se TypeScript está configurado: npx tsc --version
+
+Se o app ainda não encontrar o Whisper após reinstalar:
+1. Execute: scripts\verify-transcription-env.ps1
+2. Verifique se o diretório existe:
+   dir "H:\PROJETOS\TRANSCRIÇÃO DE AUDIOS\tools\whisper.cpp\build\bin\Release"
+
+═══════════════════════════════════════════════════════════════════════════════
+Desenvolvido para Nexa Transcrição v0.1.0
+═══════════════════════════════════════════════════════════════════════════════

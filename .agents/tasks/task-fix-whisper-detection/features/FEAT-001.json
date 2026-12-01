@@ -1,0 +1,38 @@
+{
+  "id": "FEAT-001",
+  "type": "fix",
+  "description": "Fix whisper-cli.exe detection to work in both development and packaged app environments by using electron app paths instead of __dirname, bundling tools as extraResources, and cleaning corrupted PATH entries",
+  "status": "in_progress",
+  "steps": [
+    "Update package.json electron-builder config to include 'tools' directory as extraResources so it's bundled alongside the app but outside app.asar",
+    "In src/main/index.ts setupWhisperPath(), replace __dirname-based path resolution with app.getAppPath() for development and process.resourcesPath for production to locate tools/whisper.cpp relative to the installed app",
+    "In src/modules/transcription/index.ts findExecutableOnPath(), update the whisper-specific search logic to use app.getAppPath() when available (pass it as a parameter or use electron's app module)",
+    "Since transcription module shouldn't import electron directly, refactor: pass the resolved whisper bin path from main process to transcription module, or export a setWhisperSearchPaths() function that main can call with the correct base path",
+    "Update scripts/setup-transcription-env.ps1 to detect and remove all corrupted PATH entries (entries containing 'TRANSCRI' with special characters or non-ASCII bytes) before adding the correct path",
+    "In setup script, use -Encoding UTF8 when reading/writing PATH variables to prevent encoding corruption on subsequent runs",
+    "Update scripts/verify-transcription-env.ps1 to report if PATH contains corrupted entries and suggest re-running setup",
+    "Add diagnostic logging in setupWhisperPath() to log the resolved whisper path and whether it was found, to help troubleshoot packaged app issues"
+  ],
+  "acceptance_criteria": [
+    "Running the packaged app from a desktop shortcut successfully detects whisper-cli.exe and ggml-small.bin",
+    "Running npm run dev in development mode continues to work and detects whisper correctly",
+    "The diagnostics:check IPC handler reports whisper found with correct path in both dev and production",
+    "User can transcribe the test video file C:\\Users\\tuuuu\\Videos\\NVIDIA\\Desktop\\Desktop 2026.10.27 - 16.57.00.02.mp4 without 'Whisper not installed' error",
+    "Running scripts/setup-transcription-env.ps1 removes any corrupted PATH entries containing encoding issues",
+    "scripts/verify-transcription-env.ps1 confirms whisper-cli.exe and model are accessible",
+    "npm test passes",
+    "npm run build succeeds",
+    "npm run package creates working installer that includes tools/ directory"
+  ],
+  "verification": [
+    "Run npm test to verify no regressions",
+    "Run npm run build to verify TypeScript compilation",
+    "Run npm run package to create distributable with bundled tools",
+    "Install or run the packaged app from release/win-unpacked/",
+    "Open diagnostics panel in the app and verify whisper is detected with correct path",
+    "Select the test MP4 file and initiate transcription to confirm it works end-to-end",
+    "Check that only one desktop shortcut exists and it launches the working app"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

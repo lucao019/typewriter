@@ -8,10 +8,10 @@ export type DiagnosticsStatus = {
   notes: string[];
 };
 
-export function checkTooling(): DiagnosticsStatus {
+export function checkTooling(appResourcesPath?: string): DiagnosticsStatus {
   const notes: string[] = [];
-  const ffmpegPath = findExecutableOnPath(['ffmpeg', 'ffmpeg.exe']);
-  const whisperPath = findExecutableOnPath(['whisper', 'whisper.exe', 'main', 'main.exe', 'whisper-cli']);
+  const ffmpegPath = findExecutableOnPath(['ffmpeg', 'ffmpeg.exe'], appResourcesPath);
+  const whisperPath = findExecutableOnPath(['whisper', 'whisper.exe', 'main', 'main.exe', 'whisper-cli'], appResourcesPath);
 
   if (!ffmpegPath) {
     notes.push('FFmpeg ainda não foi instalado ou não está no PATH.');

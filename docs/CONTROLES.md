@@ -16,7 +16,7 @@ Referência do controle visível até a operação executada e o resultado apres
 
 | Controle | Ação/backend | Resultado e falhas |
 | --- | --- | --- |
-| Selecionar arquivos | Abre o diálogo do Electron; valida extensão e arquivo, mede duração quando `ffprobe` está disponível e persiste a fila. | Mostra quantidade importada ou erro explícito. |
+| Selecionar arquivos | Abre o diálogo do Electron; aceita áudio e vídeo, valida extensão e arquivo, mede duração quando `ffprobe` está disponível e persiste a fila. | Vídeos são processados localmente pelo FFmpeg, que extrai a faixa de áudio; vídeos sem áudio geram erro na tarefa. |
 | Soltar arquivos | Obtém o caminho real pelo `webUtils.getPathForFile` do Electron e usa a mesma validação da seleção. | Arquivos sem caminho ou formato suportado não são transcritos. |
 | Selecionar todos / checkbox | Atualiza a seleção local dos itens. | Não inicia processamento. |
 | Modelo / idioma | Seleciona uma opção instalada e o idioma da próxima tarefa. | Idioma automático ativa a detecção do Whisper. Modelos ausentes ficam desabilitados. |

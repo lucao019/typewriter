@@ -1,0 +1,24 @@
+{
+  "project_type": "Electron desktop app with React 18, TypeScript, Vite 6, local Whisper.cpp transcription",
+  "language": "TypeScript",
+  "build_system": "npm with Vite for renderer, tsc for main process, electron-builder for packaging",
+  "test_framework": "Vitest 2 with tests in src/__tests__/ directory",
+  "build_command": "npm run build",
+  "test_command": "npm test",
+  "verification_instructions": "Run npm test to execute Vitest tests. Run npm run build to compile. Run npm run package to create distributable. Test packaged app by launching from release/win-unpacked/ or installed version.",
+  "snapshot_or_generated_files": null,
+  "setup_instructions": "npm install for dependencies. Run scripts/setup-transcription-env.ps1 to compile whisper.cpp and download models to tools/whisper.cpp/",
+  "environment_constraints": "Windows 10/11 x64. User PATH contains corrupted entry: 'H:\\TRANSCRI��O DE AUDIOS\\tools\\whisper.cpp\\build\\bin\\Release' due to UTF-8 encoding of accented characters. Packaged apps cannot use __dirname to find tools/ directory since it's not included in app.asar. Whisper.cpp binaries and models must remain external to the app package.",
+  "contribution_requirements": "Maintain local processing. Keep whisper.cpp and models external. Fix must work in both development (npm run dev) and production (packaged .exe launched from desktop shortcut).",
+  "key_patterns": "setupWhisperPath() in src/main/index.ts adds tools/whisper.cpp/build/bin/Release to process.env.PATH at startup. findExecutableOnPath() in src/modules/transcription/index.ts searches PATH and also attempts project-relative paths by resolving from __dirname. resolveModelFile() searches relative to whisper executable location. Current logic fails in packaged apps because __dirname is inside app.asar.",
+  "relevant_files": [
+    "src/main/index.ts",
+    "src/modules/transcription/index.ts",
+    "scripts/setup-transcription-env.ps1",
+    "scripts/verify-transcription-env.ps1",
+    "package.json"
+  ],
+  "directory_structure": "src/main/ = Electron main process. src/modules/transcription/ = Whisper.cpp integration. tools/whisper.cpp/ = external binaries and models (not packaged). release/ = electron-builder output. scripts/ = PowerShell setup automation.",
+  "root_cause": "When packaged, __dirname points inside app.asar. Relative path resolution from __dirname cannot find tools/ directory. User PATH has encoding corruption ('TRANSCRI��O' instead of 'TRANSCRIÇÃO'). Need to use app.getPath('exe') or process.resourcesPath to find external resources adjacent to packaged app, and clean/fix PATH entries during setup.",
+  "fix_strategy": "1. Update setupWhisperPath() to use app.getAppPath() or process.resourcesPath to find whisper binaries relative to the installed app location, not relative to __dirname. 2. Update findExecutableOnPath() to search well-known external locations based on app installation directory. 3. Fix setup-transcription-env.ps1 to clean corrupted PATH entries and use ASCII-safe paths. 4. Bundle tools directory in extraResources so electron-builder places it alongside the app."
+}

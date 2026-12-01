@@ -1,5 +1,6 @@
 {
   "name": "lucao-audio-transcriber",
+  "productName": "Nexa Transcrição",
   "version": "0.1.0",
   "private": true,
   "main": "dist/main/index.js",
@@ -14,8 +15,32 @@
     "package": "npm run build && electron-builder --win --x64",
     "test": "vitest run"
   },
+  "build": {
+    "files": [
+      "dist/**/*",
+      "!dist/win-unpacked/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "tools",
+        "to": "tools",
+        "filter": [
+          "whisper.cpp/build/bin/Release/whisper-cli.exe",
+          "whisper.cpp/build/bin/Release/whisper.dll",
+          "whisper.cpp/build/bin/Release/ggml*.dll",
+          "whisper.cpp/models/ggml-small.bin"
+        ]
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "signAndEditExecutable": false
+    }
+  },
   "dependencies": {
-    "electron": "^34.0.2",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
@@ -26,6 +51,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
     "cross-env": "^7.0.0",
+    "electron": "^34.0.2",
     "electron-builder": "^25.1.4",
     "typescript": "^5.7.2",
     "vite": "^6.0.5",

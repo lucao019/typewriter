@@ -30,6 +30,7 @@ function Add-ToUserPath($FolderPath) {
     $paths = $userPath -split ';'
     if ($paths -notcontains $FolderPath) {
         $newUserPath = if ([string]::IsNullOrWhiteSpace($userPath)) { $FolderPath } else { "$userPath;$FolderPath" }
+        # Use .NET method to ensure proper encoding
         [Environment]::SetEnvironmentVariable('Path', $newUserPath, 'User')
         Write-Info "Adicionado ao PATH do usuário: $FolderPath"
     }
@@ -65,6 +66,24 @@ function Ensure-Tool($CommandName, $WingetId, $InstallHint) {
 }
 
 Set-Location $projectRoot
+
+# Clean up any existing whisper paths that might have encoding issues
+Write-Info 'Removendo entradas corrompidas ou duplicadas do PATH do usuário...'
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if ($userPath) {
+    # Remove entries containing encoding corruption (non-ASCII bytes that appear as �) or old whisper paths
+    $paths = $userPath -split ';' | Where-Object { 
+        $_ -and 
+        $_ -notmatch 'TRANSCRI[^\x20-\x7E]' -and  # Match TRANSCRI followed by non-ASCII
+        $_ -notmatch '�' -and  # Match replacement character for corrupted encoding
+        $_ -notmatch 'whisper\.cpp\\build\\bin' # Remove old whisper.cpp paths to avoid duplicates
+    }
+    $cleanedPath = [string]::Join(';', $paths)
+    if ($cleanedPath -ne $userPath) {
+        [Environment]::SetEnvironmentVariable('Path', $cleanedPath, 'User')
+        Write-Info 'Entradas corrompidas ou antigas do PATH foram removidas.'
+    }
+}
 
 Write-Info 'Verificando dependências do sistema ...'
 Ensure-Tool 'git' 'Git.Git' 'Instale o Git manualmente em https://git-scm.com/download/win.'
@@ -142,7 +161,22 @@ if (-not $whisperExecutable) {
     throw 'Whisper não foi encontrado após a compilação. Verifique se a build gerou os executáveis corretamente.'
 }
 
-Add-ToUserPath (Split-Path -Parent $whisperExecutable)
+# Remove any existing whisper entries from PATH to avoid duplicates and encoding issues
+$whisperDirPath = Split-Path -Parent $whisperExecutable
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if ($userPath) {
+    $paths = $userPath -split ';' | Where-Object { 
+        $_ -and 
+        $_ -notmatch 'whisper\.cpp\\build\\bin' -and  # Remove all whisper.cpp bin paths
+        $_ -notmatch 'TRANSCRI[^\x20-\x7E]' -and  # Remove corrupted paths
+        $_ -notmatch '�'  # Remove paths with encoding corruption marker
+    }
+    $cleanedPath = [string]::Join(';', $paths)
+    [Environment]::SetEnvironmentVariable('Path', $cleanedPath, 'User')
+}
+
+# Add the correct whisper bin directory to PATH
+Add-ToUserPath $whisperDirPath
 
 $modelUrl = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin'
 $modelPath = Join-Path (Join-Path $whisperDir 'models') 'ggml-small.bin'
@@ -195,3 +229,10 @@ Write-Host '  whisper-cli.exe --help' -ForegroundColor White
 Write-Host '  Get-Command whisper-cli.exe' -ForegroundColor White
 Write-Host ''
 Write-Host 'Se o PATH foi atualizado, feche e reabra o terminal antes de testar.' -ForegroundColor Yellow
+Write-Host ''
+Write-Host 'IMPORTANTE:' -ForegroundColor Yellow
+Write-Host '- Se o whisper-cli.exe não for encontrado após a instalação,' -ForegroundColor Yellow
+Write-Host '  execute o script novamente após fechar e reabrir o terminal.' -ForegroundColor Yellow
+Write-Host ''
+Write-Host 'Para verificar o estado atual do ambiente, execute:' -ForegroundColor Yellow
+Write-Host '  .\scripts\verify-transcription-env.ps1' -ForegroundColor Yellow

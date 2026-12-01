@@ -1,8 +1,9 @@
 import { app, BrowserWindow, dialog, ipcMain, shell, type OpenDialogOptions } from 'electron';
 import fs from 'node:fs/promises';
+import fsSyncLib from 'node:fs';
 import path from 'node:path';
 import { probeAudioDuration } from '../modules/audio/probe';
-import { AUDIO_EXTENSIONS } from '../modules/audio';
+import { SUPPORTED_MEDIA_EXTENSIONS } from '../modules/audio';
 import { type SelectedAudioFile } from '../modules/files';
 import { AppStore } from '../modules/database/store';
 import type { AppSettings } from '../modules/settings';
@@ -11,6 +12,34 @@ import { findExecutableOnPath, getWhisperModelStatus, transcribeAudio, WHISPER_M
 const isDev = process.env.NODE_ENV === 'development';
 let store: AppStore | undefined;
 const activeTranscriptions = new Map<string, AbortController>();
+
+// Ensure whisper.cpp bin directory is in PATH when app starts
+function setupWhisperPath() {
+  // In development, use project root relative to __dirname (dist/main)
+  // In production (packaged), use process.resourcesPath which points to resources folder alongside app.asar
+  const isDevelopment = !app.isPackaged;
+  
+  let baseDir: string;
+  if (isDevelopment) {
+    // Development: __dirname is dist/main, go up to project root
+    baseDir = path.join(__dirname, '..', '..');
+  } else {
+    // Production: process.resourcesPath points to <install>/resources
+    baseDir = process.resourcesPath;
+  }
+  
+  const whisperBinPath = path.join(baseDir, 'tools', 'whisper.cpp', 'build', 'bin', 'Release');
+  
+  if (fsSyncLib.existsSync(whisperBinPath)) {
+    const currentPath = process.env.PATH || '';
+    if (!currentPath.includes(whisperBinPath)) {
+      process.env.PATH = `${whisperBinPath}${path.delimiter}${currentPath}`;
+      console.log(`[Whisper Setup] Added to PATH: ${whisperBinPath}`);
+    }
+  } else {
+    console.warn(`[Whisper Setup] Whisper bin directory not found at: ${whisperBinPath}`);
+  }
+}
 
 function getStore(): AppStore {
   if (!store) throw new Error('O armazenamento local ainda não foi inicializado.');
@@ -51,6 +80,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  setupWhisperPath();
   store = new AppStore(path.join(app.getPath('userData'), 'lucao-data.json'));
   createWindow();
 
@@ -74,11 +104,11 @@ app.on('window-all-closed', () => {
 ipcMain.handle('app:get-version', () => app.getVersion());
 ipcMain.handle('audio:select-files', async (event) => {
   const options: OpenDialogOptions = {
-    title: 'Selecionar arquivos de áudio',
+    title: 'Selecionar arquivos de áudio e vídeo',
     defaultPath: getStore().getSettings().inputFolder || app.getPath('documents'),
     properties: ['openFile', 'multiSelections'],
     filters: [
-      { name: 'Arquivos de áudio', extensions: ['wav', 'mp3', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'webm'] },
+      { name: 'Áudio e vídeo', extensions: SUPPORTED_MEDIA_EXTENSIONS.map((extension) => extension.slice(1)) },
       { name: 'Todos os arquivos', extensions: ['*'] },
     ],
   };
@@ -124,8 +154,8 @@ ipcMain.handle('files:add', async (_event, file: SelectedAudioFile) => {
   if (!file || typeof file.path !== 'string' || !path.isAbsolute(file.path)) {
     throw new Error('Arquivo de áudio inválido.');
   }
-  if (!AUDIO_EXTENSIONS.includes(path.extname(file.path).toLowerCase())) {
-    throw new Error(`Formato de áudio não suportado: ${path.extname(file.path) || 'sem extensão'}.`);
+  if (!SUPPORTED_MEDIA_EXTENSIONS.includes(path.extname(file.path).toLowerCase())) {
+    throw new Error(`Formato de áudio ou vídeo não suportado: ${path.extname(file.path) || 'sem extensão'}.`);
   }
 
   const fileInfo = await fs.stat(file.path);
@@ -133,9 +163,51 @@ ipcMain.handle('files:add', async (_event, file: SelectedAudioFile) => {
     throw new Error('O caminho selecionado não é um arquivo.');
   }
 
-  const ffprobePath = findExecutableOnPath(['ffprobe', 'ffprobe.exe']);
+  const ffprobePath = findExecutableOnPath(['ffprobe', 'ffprobe.exe'], process.resourcesPath);
   const durationSeconds = ffprobePath ? await probeAudioDuration(file.path, ffprobePath) : undefined;
   return getStore().addFile(file, fileInfo.size, durationSeconds);
+});
+ipcMain.handle('files:rename', async (_event, filePath: string, requestedName: string) => {
+  if (typeof filePath !== 'string' || !path.isAbsolute(filePath) || typeof requestedName !== 'string') {
+    throw new Error('Nome ou caminho de arquivo inválido.');
+  }
+  const appStore = getStore();
+  const file = appStore.getFile(filePath);
+  if (!file) throw new Error('O arquivo não está registrado no aplicativo.');
+  if (file.status === 'processing' || activeTranscriptions.has(filePath)) {
+    throw new Error('Aguarde a transcrição terminar antes de renomear o arquivo.');
+  }
+
+  const name = requestedName.trim();
+  if (!name || name !== path.basename(name) || /[<>:"/\\|?*\u0000-\u001f]/.test(name) || /[. ]$/.test(name)) {
+    throw new Error('Informe um nome de arquivo válido, sem pastas ou caracteres inválidos.');
+  }
+  const extension = path.extname(file.name);
+  const requestedExtension = path.extname(name);
+  if (requestedExtension && requestedExtension.toLowerCase() !== extension.toLowerCase()) {
+    throw new Error(`Mantenha a extensão original ${extension}.`);
+  }
+  const newName = requestedExtension ? name : `${name}${extension}`;
+  const baseName = path.basename(newName, extension);
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(baseName)) {
+    throw new Error('Esse nome é reservado pelo Windows. Escolha outro nome.');
+  }
+
+  const newPath = path.join(path.dirname(filePath), newName);
+  if (newPath === filePath) return file;
+  const destinationExists = await fs.stat(newPath).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    },
+  );
+  if (destinationExists) throw new Error('Já existe um arquivo com esse nome na mesma pasta.');
+  await fs.rename(filePath, newPath);
+  if (!appStore.renameFile(filePath, newPath, newName)) {
+    throw new Error('O arquivo foi renomeado no disco, mas não foi possível atualizar o registro local.');
+  }
+  return appStore.getFile(newPath);
 });
 ipcMain.handle('files:remove', (_event, filePath: string) => {
   const file = getStore().getFile(filePath);
@@ -160,7 +232,7 @@ ipcMain.handle('settings:save', async (_event, settings: Partial<AppSettings>) =
     throw new Error('Configurações inválidas.');
   }
   const modelDirectory = settings.modelsFolder ?? getStore().getSettings().modelsFolder;
-  if (settings.defaultModel !== undefined && !getWhisperModelStatus(settings.defaultModel, modelDirectory).installed) {
+  if (settings.defaultModel !== undefined && !getWhisperModelStatus(settings.defaultModel, modelDirectory, process.resourcesPath).installed) {
     throw new Error(`O modelo "${settings.defaultModel}" não está instalado. Selecione um modelo disponível.`);
   }
   for (const directory of [settings.inputFolder, settings.outputFolder, settings.modelsFolder]) {
@@ -211,16 +283,16 @@ ipcMain.handle('models:list', () => {
   const settings = getStore().getSettings();
   return WHISPER_MODELS.map((model) => ({
     ...model,
-    ...getWhisperModelStatus(model.value, settings.modelsFolder),
+    ...getWhisperModelStatus(model.value, settings.modelsFolder, process.resourcesPath),
     selected: settings.defaultModel === model.value,
   }));
 });
 
 ipcMain.handle('diagnostics:check', async () => {
-  const ffmpegPath = findExecutableOnPath(['ffmpeg', 'ffmpeg.exe']);
-  const whisperPath = findExecutableOnPath(['whisper-cli', 'whisper-cli.exe', 'main', 'main.exe']);
+  const ffmpegPath = findExecutableOnPath(['ffmpeg', 'ffmpeg.exe'], process.resourcesPath);
+  const whisperPath = findExecutableOnPath(['whisper-cli', 'whisper-cli.exe', 'main', 'main.exe'], process.resourcesPath);
   const settings = getStore().getSettings();
-  const selectedModel = getWhisperModelStatus(settings.defaultModel, settings.modelsFolder);
+  const selectedModel = getWhisperModelStatus(settings.defaultModel, settings.modelsFolder, process.resourcesPath);
   const dataDirectory = app.getPath('userData');
   const results = await Promise.all([
     fs.access(dataDirectory, fs.constants.R_OK | fs.constants.W_OK).then(() => true, () => false),
@@ -243,7 +315,7 @@ ipcMain.handle('logs:clear', () => {
 });
 ipcMain.handle('logs:export', async () => {
   const selection = await dialog.showSaveDialog({
-    title: 'Exportar logs do LUCAO',
+    title: 'Exportar logs do Nexa',
     defaultPath: path.join(app.getPath('documents'), 'lucao-logs.json'),
     filters: [{ name: 'JSON', extensions: ['json'] }, { name: 'Texto', extensions: ['txt'] }],
   });
@@ -267,8 +339,8 @@ async function runTranscription(event: Electron.IpcMainInvokeEvent, filePath: st
   if (!filePath) {
     throw new Error('Arquivo de origem não informado.');
   }
-  if (!path.isAbsolute(filePath) || !AUDIO_EXTENSIONS.includes(path.extname(filePath).toLowerCase())) {
-    throw new Error('O caminho informado não é um arquivo de áudio suportado.');
+  if (!path.isAbsolute(filePath) || !SUPPORTED_MEDIA_EXTENSIONS.includes(path.extname(filePath).toLowerCase())) {
+    throw new Error('O caminho informado não é um arquivo de áudio ou vídeo suportado.');
   }
 
   const appStore = getStore();
@@ -288,6 +360,7 @@ async function runTranscription(event: Electron.IpcMainInvokeEvent, filePath: st
     outputDir: settings.outputFolder || undefined,
     modelsDirectory: settings.modelsFolder || undefined,
     keepTemporaryFiles: settings.keepTemporaryFiles,
+    appResourcesPath: process.resourcesPath,
   };
   const controller = new AbortController();
   activeTranscriptions.set(filePath, controller);

@@ -1,0 +1,23 @@
+{
+  "project_type": "Electron desktop app with React 18, TypeScript, Vite 6",
+  "language": "TypeScript",
+  "build_system": "npm with Vite for renderer, tsc for main process",
+  "test_framework": "Vitest 2 with tests in src/__tests__/ directory",
+  "build_command": "npm run build",
+  "test_command": "npm test",
+  "verification_instructions": "Run npm test to execute all Vitest tests. Run npm run build to compile TypeScript main process and build Vite renderer bundle. Run npm run dev to start development server and Electron app for manual verification of UI changes.",
+  "snapshot_or_generated_files": null,
+  "setup_instructions": "npm install to install dependencies. Project uses local whisper.cpp transcription engine but UI changes don't require it to be set up.",
+  "environment_constraints": "Windows environment. Terminal.css reference path H:\\Nitro Fueled\\PKG\\terminal.css-main returns access denied error, so we'll create terminal/cyberpunk-inspired design from scratch.",
+  "contribution_requirements": "Project prioritizes local processing, transparency, privacy, and small testable changes. UI changes should maintain existing functionality while modernizing appearance.",
+  "key_patterns": "Single large App.tsx component (~700+ lines) with inline rendering functions. CSS custom properties in styles.css for theming. Current theme uses dark purple (#9565ff) and green (#59e6ad) accent colors. Navigation via navGroups array. File operations use window.lucao IPC bridge. Status messages via statusMessage state. Modals use selectedTranscript state.",
+  "relevant_files": [
+    "src/renderer/App.tsx",
+    "src/renderer/styles.css",
+    "index.html",
+    "package.json",
+    "README.md",
+    "src/__tests__/project-baseline.test.ts"
+  ],
+  "directory_structure": "src/renderer/ contains App.tsx (main UI component), styles.css (all styles), main.tsx (React entry). src/main/ contains Electron main process. src/modules/ contains business logic (transcription, database, queue, etc). src/__tests__/ contains Vitest tests."
+}

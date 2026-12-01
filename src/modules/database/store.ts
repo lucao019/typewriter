@@ -91,6 +91,18 @@ export class AppStore {
     return file ? { ...file } : undefined;
   }
 
+  renameFile(filePath: string, newPath: string, newName: string): boolean {
+    const file = this.data.files.find((item) => item.path === filePath);
+    if (!file || file.status === 'processing' || this.data.files.some((item) => item.path === newPath)) return false;
+
+    file.path = newPath;
+    file.name = newName;
+    file.updatedAt = new Date().toISOString();
+    this.log('info', `Arquivo renomeado: ${newName}`);
+    this.persist();
+    return true;
+  }
+
   updateFile(
     filePath: string,
     update: {
